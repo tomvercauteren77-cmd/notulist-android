@@ -92,18 +92,24 @@ class PortTest {
         val dir = Files.createTempDirectory("vergadering").toFile()
         wav(dir, "seg_000.wav", pcm(6.0, 0.2))
         wav(dir, "seg_001.wav", pcm(6.0, 0.0))          // stil: niet versturen
-        wav(dir, "seg_002.wav", pcm(6.0, 0.2))
+        wav(dir, "seg_002.wav", pcm(7.0, 0.2))          // langer: zo herkent de nep-Gemini dit stuk
         val m = Meeting(id = "x", title = "Test", created = 0, participants = "Jan")
         val calls = AtomicInteger()
-        // aanvraag 1 en 2: overbelast (wachten en opnieuw), 3: eerste stuk goed, 4: derde stuk mislukt blijvend
+        val busy = AtomicInteger(2)
+        var thirdFails = true
+        val third = File(dir, "seg_002.wav").length()
+        // de eerste twee aanvragen: overbelast (wachten en opnieuw); het derde stuk mislukt de eerste keer blijvend.
+        // Op de volgorde van de stukken wordt niet gerekend: die ligt bij parallelle verwerking niet vast.
         val p = Processor(
             "k", "t", "s", netWaitSec = 60, retryDelayMs = 10,
-            call = { model, _, _ ->
-                val n = calls.incrementAndGet()
+            call = { model, parts, _ ->
+                calls.incrementAndGet()
+                val audio = parts.optJSONObject(2)?.optJSONObject("inlineData")?.optString("data")?.length ?: 0
+                val isThird = audio > (third - 1000) * 4 / 3
                 when {
                     model == "s" -> Answer("### Kernpunten\n- ok", "STOP")
-                    n <= 2 -> throw AiException("HTTP 503 UNAVAILABLE: high demand", true)
-                    n == 4 -> throw AiException("HTTP 400: kapot", false)
+                    busy.getAndDecrement() > 0 -> throw AiException("HTTP 503 UNAVAILABLE: high demand", true)
+                    isThird && thirdFails -> { thirdFails = false; throw AiException("HTTP 400: kapot", false) }
                     else -> Answer("Jan: Goedemorgen, we beginnen met de begroting.", "STOP")
                 }
             },
