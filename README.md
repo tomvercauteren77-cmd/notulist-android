@@ -75,11 +75,13 @@ De APK staat in `app\build\outputs\apk\release\app-release.apk`.
 
 - **Ondertekening:** `keystore.properties` (niet in git) wijst naar de eigen sleutel `notulist-release.jks` (ook niet in
   git). Bewaar beide goed: een update van de app moet met dezelfde sleutel ondertekend zijn. Zonder dat bestand wordt
-  de release met de debugsleutel ondertekend.
+  de release met de debugsleutel ondertekend. Sleutel, vingerafdruk, GitHub-secrets en de stappen: `docs/vrijgeven.md`.
+  **Sinds 1.1.0 een nieuwe sleutel**: wie 1.0.0 heeft, verwijdert die eerst.
 - **Tests:** `CoreTest` (WAV, opdrachten) en `PortTest` (controles, wachten bij drukte, cache, modellen) draaien altijd. `GeminiLiveTest` roept Gemini echt aan, met een verzonnen gesprek
   (twee Windows-spraakstemmen) en een nagemaakte dia (`app/src/test/resources`). Hij draait alleen als `GEMINI_API_KEY` in
   de omgeving staat. Het resultaat komt in `app/build/gemini-test/`.
 - **CI:** `.github/workflows/ci.yml` bouwt en test bij elke push (zonder Gemini-test) en bewaart een debug-APK.
+  `release.yml` bouwt bij een versietag de ondertekende APK met de sleutel uit de GitHub-secrets en laadt hem op.
 
 ## Installeren op de telefoon
 

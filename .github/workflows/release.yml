@@ -1,0 +1,72 @@
+# Ondertekende APK bouwen bij een versietag (v*), met de releasesleutel uit de GitHub-secrets:
+#   ANDROID_KEYSTORE_B64       notulist-release.jks in base64
+#   ANDROID_KEYSTORE_PASSWORD  wachtwoord van de keystore en de sleutel (alias "notulist")
+# De vingerafdruk van het certificaat ligt hieronder vast: een andere sleutel laat de vrijgave mislukken, want Android
+# aanvaardt een update alleen met dezelfde sleutel. Zonder secrets doet deze workflow niets (de APK wordt dan lokaal
+# ondertekend en met de hand opgeladen, zie docs/vrijgeven.md).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CERT_SHA256: 60bc751f8f3d2294d43724a2b204616a20357a2d9fea9a69be72c81caa0576c7
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Secrets aanwezig?
+        id: s
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KS" ]; then
+            echo "::notice::Geen releasesleutel in de secrets: APK lokaal ondertekenen (docs/vrijgeven.md)."
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.s.outputs.ok == 'true'
+      - uses: actions/setup-java@v4
+        if: steps.s.outputs.ok == 'true'
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.s.outputs.ok == 'true'
+      - name: Sleutel klaarzetten
+        if: steps.s.outputs.ok == 'true'
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$KS" | base64 -d > notulist-release.jks
+          printf 'storeFile=notulist-release.jks\nstorePassword=%s\nkeyAlias=notulist\nkeyPassword=%s\n' "$PW" "$PW" > keystore.properties
+      - name: Bouwen en testen
+        if: steps.s.outputs.ok == 'true'
+        run: ./gradlew assembleRelease testDebugUnitTest --console=plain
+      - name: Certificaat nakijken
+        if: steps.s.outputs.ok == 'true'
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          "$BT/apksigner" verify --print-certs app/build/outputs/apk/release/app-release.apk | tee certs.txt
+          grep -qi "SHA-256 digest: $CERT_SHA256" certs.txt || { echo "::error::verkeerde sleutel"; exit 1; }
+      - name: Opladen bij de release
+        if: steps.s.outputs.ok == 'true' && startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          cp app/build/outputs/apk/release/app-release.apk "Notulist-Android-$V.apk"
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "Notulist voor Android $V" --notes "Zie README."
+          gh release upload "$GITHUB_REF_NAME" "Notulist-Android-$V.apk" --clobber
+      - name: Sleutel opruimen
+        if: always()
+        run: rm -f notulist-release.jks keystore.properties
