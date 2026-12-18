@@ -213,6 +213,7 @@ fun MeetingScreen(id: String, back: () -> Unit) {
                     }
                     if (recordingElsewhere) Text("Er loopt al een opname in een andere vergadering.", style = MaterialTheme.typography.bodySmall)
                     if (rec.error != "" && !rec.running) Text("⚠ ${rec.error}", color = MaterialTheme.colorScheme.error)
+                    if (recordingHere && rec.warning != "") Text("⚠ ${rec.warning}", color = MaterialTheme.colorScheme.error)
                     if (recordingHere) Text(
                         "De opname loopt door met het scherm uit. Foto's die je nu toevoegt, krijgen het tijdstip in de opname mee.",
                         style = MaterialTheme.typography.bodySmall,

@@ -71,7 +71,7 @@ class ProcessingService : Service() {
                 val key = Settings.geminiKey ?: throw AiException("Geen Gemini-sleutel. Vul hem in bij Instellingen.")
                 Store.segments(id).forEach { Wav.fix(it) }
                 val m0 = Store.update(id) { it.copy(status = Meeting.STATUS_PROCESSING, error = "") } ?: return@launch
-                val p = Processor(key, Settings.transcribeModel, Settings.summaryModel) { step ->
+                val p = Processor(key, Settings.transcribeModel, Settings.summaryModel, strictActions = Settings.actionsStrict) { step ->
                     _state.value = ProcState(id, step)
                     NotificationManagerCompat.from(this@ProcessingService).let { nm ->
                         try { nm.notify(2, notification(step)) } catch (_: SecurityException) { }
@@ -88,7 +88,8 @@ class ProcessingService : Service() {
                 Store.writeText(id, "samenvatting.md", summary)
                 Store.update(id) { it.copy(status = Meeting.STATUS_DONE) }
                 Log.write("verwerkt: $id")
-                result = "De samenvatting is klaar."
+                result = if (p.warnings.isEmpty()) "De samenvatting is klaar."
+                else "De samenvatting is klaar; ${p.warnings.size} opmerking(en) bovenaan de transcriptie."
             } catch (e: Exception) {
                 if (e is AiException) Log.write("verwerken mislukt: ${e.message}") else Log.crash("verwerken", e)
                 val msg = (e as? AiException)?.message ?: "${e.javaClass.simpleName}: ${e.message}"

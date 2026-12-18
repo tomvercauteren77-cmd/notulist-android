@@ -13,7 +13,9 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** Instellingen. De Gemini-sleutel wordt versleuteld bewaard met een sleutel uit de Android Keystore. */
 object Settings {
-    val MODELS = listOf("gemini-2.5-pro", "gemini-2.5-flash", "gemini-3-pro-preview", "gemini-3-flash-preview")
+    /// standaardmodel zoals in de Windows-versie: gemini-2.5-pro geeft sinds december 2026 HTTP 404 voor nieuwe Google-projecten
+    const val DEFAULT_MODEL = "gemini-3.8-flash"
+    val MODELS = Check.PREFERRED
     private const val ALIAS = "notulist-gemini"
     private lateinit var prefs: SharedPreferences
 
@@ -22,12 +24,22 @@ object Settings {
     }
 
     var transcribeModel: String
-        get() = prefs.getString("transcribe_model", "gemini-2.5-pro")!!
+        get() = prefs.getString("transcribe_model", DEFAULT_MODEL)!!
         set(v) = prefs.edit().putString("transcribe_model", v).apply()
 
     var summaryModel: String
-        get() = prefs.getString("summary_model", "gemini-2.5-pro")!!
+        get() = prefs.getString("summary_model", DEFAULT_MODEL)!!
         set(v) = prefs.edit().putString("summary_model", v).apply()
+
+    /** Actiepunten alleen bij een concrete afspraak of opdracht (zoals actions_strict in de Windows-versie; standaard uit). */
+    var actionsStrict: Boolean
+        get() = prefs.getBoolean("actions_strict", false)
+        set(v) = prefs.edit().putBoolean("actions_strict", v).apply()
+
+    /** De gids "Eerste stappen" werd al eens getoond. */
+    var guideShown: Boolean
+        get() = prefs.getBoolean("guide_shown", false)
+        set(v) = prefs.edit().putBoolean("guide_shown", v).apply()
 
     /** Laatst gebruikte deelnemers en woordenlijst, als voorstel voor een nieuwe vergadering. */
     var lastParticipants: String

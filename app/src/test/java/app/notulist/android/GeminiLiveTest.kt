@@ -23,7 +23,7 @@ class GeminiLiveTest {
             participants = "Jan, Piet", glossary = "Vredeslicht, Park Ter Beuken",
             photos = listOf(Photo("foto_000.jpg", 15)),
         )
-        val model = System.getenv("GEMINI_TEST_MODEL") ?: "gemini-2.5-flash"
+        val model = System.getenv("GEMINI_TEST_MODEL") ?: Settings.DEFAULT_MODEL
         val p = Processor(key!!, model, model) { println(it) }
         val transcript = p.transcribe(out, m)
         File(out, "transcriptie.md").writeText(transcript)

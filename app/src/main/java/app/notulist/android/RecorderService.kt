@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.annotation.RequiresPermission
 import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,6 +31,8 @@ data class RecState(
     val seconds: Int = 0,
     val level: Float = 0f,
     val error: String = "",
+    /** Opname loopt, maar er komt niets binnen (microfoon afgedekt of door een andere app ingenomen). */
+    val warning: String = "",
 )
 
 /**
@@ -60,6 +63,22 @@ class RecorderService : Service() {
     }
 
     @Volatile private var run = false
+    private var openIntent: PendingIntent? = null
+
+    private fun notification(text: String): Notification = NotificationCompat.Builder(this, NotulistApp.CHANNEL_REC)
+        .setSmallIcon(R.drawable.ic_stat_mic)
+        .setContentTitle("Notulist neemt op")
+        .setContentText(text)
+        .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+        .setOngoing(true)
+        .setOnlyAlertOnce(true)
+        .setContentIntent(openIntent)
+        .build()
+
+    /** Melding bijwerken (bv. met een waarschuwing over de microfoon). */
+    private fun notify(text: String) {
+        try { NotificationManagerCompat.from(this).notify(1, notification(text)) } catch (_: SecurityException) { }
+    }
     private var thread: Thread? = null
     private var wake: PowerManager.WakeLock? = null
 
@@ -72,13 +91,8 @@ class RecorderService : Service() {
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
-        val n: Notification = NotificationCompat.Builder(this, NotulistApp.CHANNEL_REC)
-            .setSmallIcon(R.drawable.ic_stat_mic)
-            .setContentTitle("Notulist neemt op")
-            .setContentText("Tik om terug te gaan naar de vergadering")
-            .setOngoing(true)
-            .setContentIntent(open)
-            .build()
+        openIntent = open
+        val n = notification("Tik om terug te gaan naar de vergadering")
         ServiceCompat.startForeground(
             this, 1, n,
             if (Build.VERSION.SDK_INT >= 30) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0,
@@ -122,6 +136,10 @@ class RecorderService : Service() {
             val buf = ByteArray(Wav.BYTES_PER_SEC / 10)   // 100 ms
             var written = 0L                               // bytes in deze sessie
             var silentReads = 0
+            var lastSignal = System.currentTimeMillis()
+            var reads = 0
+            var silenced = false
+            var shownWarning = ""
             while (run) {
                 val n = rec.read(buf, 0, buf.size)
                 if (n <= 0) {
@@ -136,6 +154,33 @@ class RecorderService : Service() {
                     if (s > peak) peak = s
                 }
                 val st = _state.value
+                val now = System.currentTimeMillis()
+                if (peak > 40 || st.paused) lastSignal = now
+                // Android geeft de microfoon aan een andere app (bv. een telefoongesprek): wij krijgen dan stilte
+                if (Build.VERSION.SDK_INT >= 29 && ++reads % 10 == 0)
+                    silenced = try { rec.activeRecordingConfiguration?.isClientSilenced == true } catch (_: Exception) { false }
+                val kind = when {
+                    st.paused -> ""
+                    silenced -> "bezet"
+                    now - lastSignal > 30_000 -> "stil"
+                    else -> ""
+                }
+                val warning = when (kind) {
+                    "bezet" -> "Een andere app (bv. een telefoongesprek) gebruikt de microfoon: dit deel wordt stil opgenomen."
+                    "stil" -> "Al ${(now - lastSignal) / 1000} s geen signaal van de microfoon. Is hij afgedekt, of gebruikt een andere app hem?"
+                    else -> ""
+                }
+                if (kind != shownWarning) {
+                    Log.write(if (kind == "") "microfoon: signaal terug" else "microfoon: $warning")
+                    notify(
+                        when (kind) {
+                            "bezet" -> "⚠ Een andere app gebruikt de microfoon: dit deel wordt stil opgenomen."
+                            "stil" -> "⚠ Geen signaal van de microfoon. Is hij afgedekt?"
+                            else -> "Tik om terug te gaan naar de vergadering"
+                        },
+                    )
+                }
+                shownWarning = kind
                 if (!st.paused) {
                     if (writer == null) writer = Wav.Writer(File(dir, "seg_%03d.wav".format(index)))
                     writer.write(buf, n)
@@ -144,7 +189,9 @@ class RecorderService : Service() {
                         writer.close(); writer = null; index++
                     }
                 }
-                _state.value = st.copy(level = (peak / 32768f).coerceIn(0f, 1f), seconds = baseSeconds + (written / Wav.BYTES_PER_SEC).toInt())
+                _state.value = st.copy(
+                    level = (peak / 32768f).coerceIn(0f, 1f), seconds = baseSeconds + (written / Wav.BYTES_PER_SEC).toInt(), warning = warning,
+                )
             }
         } catch (e: Exception) {
             Log.crash("opname", e)

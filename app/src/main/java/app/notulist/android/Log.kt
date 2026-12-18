@@ -20,7 +20,7 @@ object Log {
     @Synchronized
     fun write(line: String) {
         val stamp = SimpleDateFormat("dd-MM HH:mm:ss", Locale.ROOT).format(Date())
-        android.util.Log.i("Notulist", line)
+        try { android.util.Log.i("Notulist", line) } catch (_: RuntimeException) { }   // in een JVM-test bestaat android.util.Log niet
         try { file?.appendText("$stamp $line\n") } catch (_: Exception) { }
     }
 

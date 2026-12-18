@@ -33,7 +33,21 @@ object Prompts {
         return task
     }
 
-    fun summary(m: Meeting, transcript: String, photoTimes: List<Int?>): String {
+    /** Uit de Windows-versie (Prompts.ActionRule), voor de instelling "actiepunten alleen bij een concrete afspraak". */
+    const val ACTION_RULE =
+        "Een actiepunt is alleen een concrete opdracht of toezegging die in de vergadering echt uitgesproken werd: iemand " +
+            "neemt iets op zich of krijgt iets toegewezen (\"ik stuur het document door\", \"Jan vraagt een offerte tegen vrijdag\"). " +
+            "Maak geen actiepunt van een idee, wens, vraag, algemene vaststelling, uitleg, \"we zouden eens moeten\", of van " +
+            "wat in een voorgelezen tekst, presentatie of afgespeeld fragment staat. Twijfel je, dan is het geen actiepunt."
+
+    /**
+     * @param strictActions alleen concrete afspraken als actiepunt (instelling)
+     * @param incomplete uitleg als delen van de transcriptie ontbreken of afgekapt zijn: komt in de samenvatting
+     */
+    fun summary(m: Meeting, transcript: String, photoTimes: List<Int?>, strictActions: Boolean = false, incomplete: String? = null): String {
+        val actionRule = if (strictActions) "Neem alle concrete toezeggingen op, ook kleine. $ACTION_RULE" else "Neem ALLE toezeggingen op, ook kleine."
+        val gap = if (incomplete == null) "" else
+            "\n- De transcriptie is onvolledig ($incomplete). Begin de samenvatting met één regel \"⚠ Onvolledige transcriptie: ...\" en verzin niets over de ontbrekende delen."
         val photos = if (photoTimes.isEmpty()) "" else buildString {
             append("\n=== FOTO'S ===\n")
             append("Na deze tekst volgen ${photoTimes.size} foto('s), genomen tijdens of bij de vergadering: bijvoorbeeld dia's van een ")
@@ -53,7 +67,7 @@ Schrijf een SAMENVATTING in markdown met precies deze onderdelen:
 Per onderwerp een vet kopje met de feiten in bullets.
 ### Beslissingen
 ### Actiepunten
-Eén regel per actiepunt: "- **Naam**: wat, tegen wanneer". Neem ALLE toezeggingen op, ook kleine.
+Eén regel per actiepunt: "- **Naam**: wat, tegen wanneer". $actionRule
 ### Open vragen
 Alleen als er iets openstaat.
 
@@ -62,7 +76,7 @@ Regels:
 - Sprekerlabels in de transcriptie kunnen fout zijn. Leid af wie een taak krijgt uit wat er gezegd wordt.
 - De eigen notities van de gebruiker zijn betrouwbaar: neem elk punt eruit op.
 - Wees volledig in de details: getallen, bedragen, data, tijdstippen, plaatsen/zalen, inzet, voorwaarden.
-- Gebruik de juiste schrijfwijze van namen en vakjargon. Schrijf in het Nederlands.
+- Gebruik de juiste schrijfwijze van namen en vakjargon. Schrijf in het Nederlands.$gap
 
 Titel: ${m.title}
 Datum: ${m.dateText}
