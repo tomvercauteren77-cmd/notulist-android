@@ -39,7 +39,7 @@ Deze versie doet drie dingen:
 - Verbruik (aantal aanvragen, minuten audio) in het logboek.
 
 Niet overgenomen, want buiten het doel van deze versie: live-tekst, assistent, vergaderreeksen, agenda, Word,
-Claude/ChatGPT, computergeluid, automatische updates (de repo is privé, de APK is niet openbaar te downloaden).
+Claude/ChatGPT, computergeluid, automatische updates (een nieuwe APK download je zelf bij de releases op GitHub).
 
 Niet in deze versie: verslag naar sjabloon, Word-document, Claude, live-tekst, computergeluid, stemvoorbeelden,
 acties en vergaderreeksen. Daarvoor dient de Windows-versie. Waarom alleen Gemini: zie
