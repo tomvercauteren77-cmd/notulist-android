@@ -44,6 +44,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -53,6 +55,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
@@ -78,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -90,6 +94,7 @@ fun MeetingScreen(id: String, back: () -> Unit) {
     val version by Store.version.collectAsState()
     val rec by RecorderService.state.collectAsState()
     val proc by ProcessingService.state.collectAsState()
+    val live by LiveTranscriber.state.collectAsState()
     val m = remember(version) { Store.load(id) } ?: run {
         androidx.compose.runtime.LaunchedEffect(Unit) { back() }
         return
@@ -114,8 +119,16 @@ fun MeetingScreen(id: String, back: () -> Unit) {
     val transcript = remember(version) { Store.text(id, "transcriptie.md") }
     var confirmDelete by remember { mutableStateOf(false) }
     var confirmRedo by remember { mutableStateOf(false) }
+    var outdated by remember { mutableIntStateOf(0) }
+    var liveOn by remember { mutableStateOf(Settings.liveTranscribe) }
     var bigPhoto by remember { mutableStateOf<Photo?>(null) }
     var tab by remember { mutableIntStateOf(0) }
+
+    // tijdens de opname: gewijzigde namen meteen bewaren, zodat het volgende stuk ze gebruikt
+    if (recordingHere) androidx.compose.runtime.LaunchedEffect(participants, glossary) {
+        delay(1500)
+        if (participants != m.participants || glossary != m.glossary) saveFields()
+    }
 
     // toestemmingen
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
@@ -154,7 +167,7 @@ fun MeetingScreen(id: String, back: () -> Unit) {
                 title = { Text(m.title, maxLines = 1) },
                 navigationIcon = { IconButton(onClick = back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Terug") } },
                 actions = {
-                    if (summary.isNotBlank()) IconButton(onClick = { share(ctx, m, summary) }) { Icon(Icons.Default.Share, "Delen") }
+                    if (summary.isNotBlank()) ShareMenu(m, summary, "samenvatting") { open -> IconButton(onClick = open) { Icon(Icons.Default.Share, "Delen") } }
                     IconButton(enabled = !recordingHere && !processingHere, onClick = { confirmDelete = true }) {
                         Icon(Icons.Default.Delete, "Verwijderen")
                     }
@@ -211,6 +224,19 @@ fun MeetingScreen(id: String, back: () -> Unit) {
                             }
                         }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Al transcriberen tijdens de opname", Modifier.weight(1f))
+                        Switch(checked = liveOn, enabled = Settings.hasKey, onCheckedChange = {
+                            liveOn = it; Settings.liveTranscribe = it; Log.write("transcriberen tijdens de opname: $it")
+                        })
+                    }
+                    if (liveOn) Text(
+                        if (recordingHere && live.meetingId == id && live.message != "") "⚠ ${live.message}"
+                        else if (recordingHere && live.meetingId == id && live.done > 0)
+                            if (live.done == 1) "1 stuk van 3 minuten is al uitgeschreven." else "${live.done} stukken van 3 minuten zijn al uitgeschreven."
+                        else "Elk stuk van 3 minuten gaat al tijdens de vergadering naar Google Gemini (ongeveer 150 MB per uur). Vul de deelnemers vooraf in.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     if (recordingElsewhere) Text("Er loopt al een opname in een andere vergadering.", style = MaterialTheme.typography.bodySmall)
                     if (rec.error != "" && !rec.running) Text("⚠ ${rec.error}", color = MaterialTheme.colorScheme.error)
                     if (recordingHere && rec.warning != "") Text("⚠ ${rec.warning}", color = MaterialTheme.colorScheme.error)
@@ -272,7 +298,13 @@ fun MeetingScreen(id: String, back: () -> Unit) {
                     } else {
                         val canProcess = hasAudio && !recordingHere && proc.meetingId == null
                         if (summary.isBlank()) {
-                            Button(enabled = canProcess && Settings.hasKey, onClick = { saveFields(); ProcessingService.start(ctx, id) }) {
+                            Button(enabled = canProcess && Settings.hasKey, onClick = {
+                                saveFields()
+                                // al uitgeschreven tijdens de opname, met andere deelnemers of een andere woordenlijst?
+                                outdated = Store.load(id)?.let { Processor.outdated(Store.dir(id), it) } ?: 0
+                                if (outdated == 0) ProcessingService.start(ctx, id)
+                            }) {
+
                                 Text("Transcriberen en samenvatten")
                             }
                         } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -298,7 +330,9 @@ fun MeetingScreen(id: String, back: () -> Unit) {
                 val shown = if (tab == 0) summary else transcript
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { copy(ctx, shown) }) { Icon(Icons.Default.ContentCopy, null); Gap(); Text("Kopiëren") }
-                    TextButton(onClick = { share(ctx, m, shown) }) { Icon(Icons.Default.Share, null); Gap(); Text("Delen") }
+                    if (shown.isNotBlank()) ShareMenu(m, shown, if (tab == 0) "samenvatting" else "transcriptie") { open ->
+                        TextButton(onClick = open) { Icon(Icons.Default.Share, null); Gap(); Text("Delen") }
+                    }
                 }
                 MarkdownView(shown.ifBlank { "(nog niet beschikbaar)" }, Modifier.padding(bottom = 32.dp))
             }
@@ -309,7 +343,7 @@ fun MeetingScreen(id: String, back: () -> Unit) {
         onDismissRequest = { confirmDelete = false },
         title = { Text("Vergadering verwijderen?") },
         text = { Text("De opname, de foto's, de transcriptie en de samenvatting worden definitief verwijderd van dit toestel.") },
-        confirmButton = { TextButton(onClick = { confirmDelete = false; Store.delete(id); back() }) { Text("Verwijderen") } },
+        confirmButton = { TextButton(onClick = { confirmDelete = false; Store.delete(id); File(ctx.cacheDir, NotulistApp.SHARE_DIR).deleteRecursively(); back() }) { Text("Verwijderen") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Annuleren") } },
     )
     if (confirmRedo) AlertDialog(
@@ -319,12 +353,23 @@ fun MeetingScreen(id: String, back: () -> Unit) {
         confirmButton = {
             TextButton(onClick = {
                 confirmRedo = false
-                Store.dir(id).listFiles { f -> f.name.matches(Regex("seg_\\d{3}\\.txt")) }?.forEach { it.delete() }
                 saveFields()
-                ProcessingService.start(ctx, id)
+                ProcessingService.start(ctx, id, redo = true)
             }) { Text("Opnieuw") }
         },
         dismissButton = { TextButton(onClick = { confirmRedo = false }) { Text("Annuleren") } },
+    )
+    if (outdated > 0) AlertDialog(
+        onDismissRequest = { outdated = 0 },
+        title = { Text("Deelnemers of woordenlijst gewijzigd") },
+        text = {
+            Text(
+                (if (outdated == 1) "1 stuk is al uitgeschreven" else "$outdated stukken zijn al uitgeschreven") +
+                    " met de vorige namen. Alles opnieuw uitschrijven is nauwkeuriger, maar duurt langer en wordt opnieuw aangerekend.",
+            )
+        },
+        confirmButton = { TextButton(onClick = { outdated = 0; ProcessingService.start(ctx, id, redo = true) }) { Text("Alles opnieuw") } },
+        dismissButton = { TextButton(onClick = { outdated = 0; ProcessingService.start(ctx, id) }) { Text("Zo laten") } },
     )
     bigPhoto?.let { p ->
         AlertDialog(
@@ -355,6 +400,49 @@ fun Thumb(file: File, modifier: Modifier, max: Int = 300, crop: Boolean = true) 
 fun copy(ctx: Context, text: String) {
     (ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("Notulist", text))
     if (Build.VERSION.SDK_INT < 33) Toast.makeText(ctx, "Gekopieerd", Toast.LENGTH_SHORT).show()
+}
+
+/** Delen als tekst of als Word-bestand; [button] krijgt de actie om het menu te openen. */
+@Composable
+fun ShareMenu(m: Meeting, text: String, kind: String, button: @Composable (() -> Unit) -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var open by remember { mutableStateOf(false) }
+    Box {
+        button { open = true }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            DropdownMenuItem(text = { Text("Als tekst") }, onClick = { open = false; share(ctx, m, text) })
+            DropdownMenuItem(text = { Text("Als Word-bestand") }, onClick = {
+                open = false
+                scope.launch {
+                    try { shareWord(ctx, m, text, kind) } catch (e: Exception) {
+                        Log.crash("Word-bestand delen", e)
+                        Toast.makeText(ctx, "Het Word-bestand kon niet gemaakt worden.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            })
+        }
+    }
+}
+
+/** Het bestand staat enkel in de cache en verdwijnt bij de volgende start van de app of als een vergadering verwijderd wordt. */
+suspend fun shareWord(ctx: Context, m: Meeting, text: String, kind: String) {
+    val f = withContext(Dispatchers.IO) {
+        val dir = File(ctx.cacheDir, NotulistApp.SHARE_DIR).apply { mkdirs() }
+        val people = Prompts.names(m.participants)
+        val sub = m.dateText + if (people.isEmpty()) "" else " · " + people.joinToString(", ")
+        // de transcriptie begint zelf al met een titel en de datum
+        val bytes = if (kind == "transcriptie") Docx.build(text) else Docx.build(text, m.title, sub)
+        File(dir, "${Docx.fileName(m.title)} - $kind.docx").apply { writeBytes(bytes) }
+    }
+    val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+    val i = Intent(Intent.ACTION_SEND)
+        .setType("application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+        .putExtra(Intent.EXTRA_SUBJECT, m.title)
+        .putExtra(Intent.EXTRA_STREAM, uri)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    i.clipData = ClipData.newRawUri(f.name, uri)       // zo geldt de leestoestemming ook voor de gekozen app
+    ctx.startActivity(Intent.createChooser(i, "Delen"))
 }
 
 fun share(ctx: Context, m: Meeting, text: String) {

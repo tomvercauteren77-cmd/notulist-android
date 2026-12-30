@@ -36,6 +36,11 @@ object Settings {
         get() = prefs.getBoolean("actions_strict", false)
         set(v) = prefs.edit().putBoolean("actions_strict", v).apply()
 
+    /** Afgewerkte stukken al tijdens de opname naar Gemini sturen (standaard uit: de audio vertrekt dan tijdens de vergadering). */
+    var liveTranscribe: Boolean
+        get() = prefs.getBoolean("live_transcribe", false)
+        set(v) = prefs.edit().putBoolean("live_transcribe", v).apply()
+
     /** De gids "Eerste stappen" werd al eens getoond. */
     var guideShown: Boolean
         get() = prefs.getBoolean("guide_shown", false)

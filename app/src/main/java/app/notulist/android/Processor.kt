@@ -29,9 +29,39 @@ class Processor(
     private val netWaitSec: Int = 900,
     private val retryDelayMs: Long = 30_000,
     private val strictActions: Boolean = false,
+    private val attempts: Int = 4,
     private val call: (suspend (String, JSONArray, Int) -> Answer)? = null,
     private val progress: (String) -> Unit = {},
 ) {
+    companion object {
+        /** Bestanden bij een stuk: de tekst (cache), de opmerkingen erbij, en voor welke deelnemers en woordenlijst. */
+        fun cache(seg: File) = File(seg.parentFile, seg.nameWithoutExtension + ".txt")
+        private fun notes(seg: File) = File(seg.parentFile, seg.nameWithoutExtension + ".let")
+        private fun names(seg: File) = File(seg.parentFile, seg.nameWithoutExtension + ".namen")
+
+        fun segments(dir: File): List<File> =
+            (dir.listFiles { f -> f.name.matches(Regex("seg_\\d{3}\\.wav")) } ?: emptyArray()).sortedBy { it.name }
+
+        /** Duur van een WAV-stuk (16 kHz, mono, 16 bit) in seconden. */
+        fun seconds(f: File) = ((f.length() - 44).coerceAtLeast(0) / 32000.0)
+
+        private fun namesKey(m: Meeting) = Prompts.names(m.participants).joinToString(", ") + "\n" + Prompts.names(m.glossary).joinToString(", ")
+
+        /** Aantal al uitgeschreven stukken met spraak waarvoor de deelnemers of de woordenlijst intussen gewijzigd zijn. */
+        fun outdated(dir: File, m: Meeting): Int = segments(dir).count { s ->
+            cache(s).exists() && names(s).exists() && names(s).readText() != namesKey(m) && cache(s).readText().trim() != "[stilte]"
+        }
+
+        /** Bewaarde transcriptie per stuk wissen, om alles opnieuw uit te schrijven. */
+        fun clear(dir: File) = segments(dir).forEach { cache(it).delete(); notes(it).delete(); names(it).delete() }
+
+        private fun writeAtomic(f: File, text: String) {
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(f)) { f.delete(); if (!tmp.renameTo(f)) throw java.io.IOException("${f.name} kon niet bewaard worden") }
+        }
+    }
+
     /** Opmerkingen bij de laatste transcriptie (ontbrekende, afgekapte of nagekeken stukken). */
     val warnings = ArrayList<String>()
 
@@ -42,7 +72,7 @@ class Processor(
         private set
 
     private suspend fun once(model: String, parts: JSONArray, timeoutSec: Int): Answer =
-        call?.invoke(model, parts, timeoutSec) ?: Gemini.generateFull(key, model, parts, timeoutSec = timeoutSec)
+        call?.invoke(model, parts, timeoutSec) ?: Gemini.generateFull(key, model, parts, timeoutSec = timeoutSec, attempts = attempts)
 
     /** Opdracht naar [model]; weigert dat (veiligheidsfilter), dan naar de [Gemini.FALLBACK_MODELS]. [audioSec]: voor het verbruik. */
     private suspend fun gen(model: String, parts: JSONArray, timeoutSec: Int, audioSec: Double = 0.0): Answer {
@@ -68,9 +98,6 @@ class Processor(
         throw refused
     }
 
-    /** Duur van een WAV-stuk (16 kHz, mono, 16 bit) in seconden. */
-    private fun seconds(f: File) = ((f.length() - 44).coerceAtLeast(0) / 32000.0)
-
     /** Opnieuw proberen zolang de fout tijdelijk is (netwerk, drukte), tot [netWaitSec]; [status] meldt het wachten. */
     private suspend fun <T> withNetRetry(status: (String) -> Unit, f: suspend () -> T): T {
         val first = System.currentTimeMillis()
@@ -78,7 +105,7 @@ class Processor(
             try {
                 return f()
             } catch (e: AiException) {
-                if (!e.transient || (System.currentTimeMillis() - first) / 1000 > netWaitSec) throw e
+                if (!e.transient || (System.currentTimeMillis() - first) / 1000 >= netWaitSec) throw e
                 val why = AiException.causeText(AiException.cause(e))
                 Log.write("$why: ${e.message?.take(120)} - wachten")
                 status("$why; nieuwe poging over ${retryDelayMs / 1000} s")
@@ -88,11 +115,11 @@ class Processor(
     }
 
     suspend fun transcribe(dir: File, m: Meeting, workers: Int = 3): String = withContext(Dispatchers.IO) {
-        val segs = (dir.listFiles { f -> f.name.matches(Regex("seg_\\d{3}\\.wav")) } ?: emptyArray()).sortedBy { it.name }
+        val segs = segments(dir)
         if (segs.isEmpty()) throw AiException("Er is geen opname.")
         synchronized(warnings) { warnings.clear() }
         val starts = segs.runningFold(0.0) { acc, f -> acc + seconds(f) }
-        val done = AtomicInteger(segs.count { File(dir, it.nameWithoutExtension + ".txt").exists() })
+        val done = AtomicInteger(segs.count { cache(it).exists() })
         val failed = AtomicInteger(0)
         fun step(extra: String = "") = progress(
             "Transcriberen: ${done.get()} van ${segs.size} stukken" +
@@ -104,11 +131,9 @@ class Processor(
             segs.mapIndexed { i, seg ->
                 async {
                     runCatching {
-                        val cache = File(dir, seg.nameWithoutExtension + ".txt")
-                        if (cache.exists()) return@runCatching cache.readText()
+                        if (cache(seg).exists()) return@runCatching segment(seg, m, starts[i])
                         gate.withPermit {
-                            val text = transcribeSegment(seg, m, starts[i]) { step(it) }
-                            cache.writeText(text)
+                            val text = segment(seg, m, starts[i]) { step(it) }
                             done.incrementAndGet()
                             step()
                             text
@@ -152,8 +177,27 @@ class Processor(
         sb.toString()
     }
 
+    /**
+     * Eén stuk uitschrijven en bewaren, of de bewaarde tekst teruggeven; de opmerkingen komen in [warnings]. Ook gebruikt
+     * tijdens de opname (LiveTranscriber).
+     */
+    suspend fun segment(seg: File, m: Meeting, start: Double, status: (String) -> Unit = {}): String {
+        if (cache(seg).exists()) {
+            if (notes(seg).exists()) synchronized(warnings) { warnings.addAll(notes(seg).readLines().filter { it.isNotBlank() }) }
+            return cache(seg).readText()
+        }
+        val local = ArrayList<String>()
+        val text = transcribeSegment(seg, m, start, local, status)
+        // eerst de bijlagen, dan de tekst: die telt als "klaar"
+        if (local.isEmpty()) notes(seg).delete() else writeAtomic(notes(seg), local.joinToString("\n"))
+        writeAtomic(names(seg), namesKey(m))
+        writeAtomic(cache(seg), text)
+        synchronized(warnings) { warnings.addAll(local) }
+        return text
+    }
+
     /** Eén stuk: zonder spraak niet versturen; het antwoord nakijken tegen de gemeten spraak. */
-    private suspend fun transcribeSegment(seg: File, m: Meeting, start: Double, status: (String) -> Unit): String {
+    private suspend fun transcribeSegment(seg: File, m: Meeting, start: Double, notes: MutableList<String>, status: (String) -> Unit): String {
         val at = Prompts.fmt(start.toInt())
         val speech = Check.speechSeconds(seg)
         if (speech < 0.3) {
@@ -161,9 +205,11 @@ class Processor(
             return "[stilte]"
         }
         var lastWhy = ""
+        var analysis = false
         repeat(2) { attempt ->      // een leeg antwoord bij spraak: nog één keer
             val parts = JSONArray()
                 .put(Gemini.text(Prompts.transcribe(m.participants, m.glossary)))
+                .apply { if (analysis) put(Gemini.text(Prompts.ONLY_TRANSCRIPT)) }
                 .put(Gemini.text("FRAGMENT:"))
                 .put(Gemini.inline("audio/wav", seg.readBytes()))
             val a = withNetRetry(status) {
@@ -172,16 +218,19 @@ class Processor(
             val r = Check.transcript(a.text, speech)
             if (r.why != null) Log.write("${seg.name}: ${r.kind} (${r.why})")
             if (r.kind == "leeg") { lastWhy = r.why!!; return@repeat }
+            // uitleg of analyse in plaats van alleen de gesproken tekst: nog één keer vragen; blijft het zo, dan bewaren met een opmerking
+            if (r.kind == "analyse" && attempt == 0) { analysis = true; return@repeat }
+            if (r.kind == "analyse") notes.add("Bij $at: Gemini gaf ook eigen uitleg of analyse; de tekst kan daar dubbel staan. Kijk na.")
             var text = r.text
             if (r.kind == "weggelaten") {
                 // zichtbaar laten wat weggelaten werd (regels met ">" zijn uitleg, geen gesproken tekst)
                 text = "> *Weggelaten bij $at, vermoedelijk verzonnen (bijna geen spraak gemeten):* " + r.dropped!!.replace("\n", " / ")
-                synchronized(warnings) { warnings.add("Bij $at stond tekst terwijl er bijna geen spraak was; die is weggelaten (zie daar).") }
+                notes.add("Bij $at stond tekst terwijl er bijna geen spraak was; die is weggelaten (zie daar).")
             }
-            if (r.kind == "verdacht") synchronized(warnings) { warnings.add("Bij $at: nakijken (${r.why}).") }
+            if (r.kind == "verdacht") notes.add("Bij $at: nakijken (${r.why}).")
             if (a.truncated) {
                 text += "\n\n> ⚠ *Afgekapt: Gemini stopte hier op de maximale lengte; de rest van dit stuk ontbreekt.*"
-                synchronized(warnings) { warnings.add("Het stuk vanaf $at is afgekapt; daar ontbreekt tekst.") }
+                notes.add("Het stuk vanaf $at is afgekapt; daar ontbreekt tekst.")
             }
             Log.write("${seg.name}: ${text.length} tekens, ${"%.0f".format(speech)} s spraak${if (attempt > 0) " (2e poging)" else ""}")
             return text

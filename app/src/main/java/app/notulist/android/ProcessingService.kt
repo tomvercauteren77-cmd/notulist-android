@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.ServiceCompat
@@ -29,15 +30,20 @@ class ProcessingService : Service() {
     companion object {
         private const val EXTRA_ID = "id"
         private const val EXTRA_SUMMARY_ONLY = "alleen_samenvatting"
+        private const val EXTRA_REDO = "opnieuw"
         private val _state = MutableStateFlow(ProcState())
         val state: StateFlow<ProcState> = _state
 
-        fun start(ctx: Context, meetingId: String, summaryOnly: Boolean = false) = ContextCompat.startForegroundService(
-            ctx, Intent(ctx, ProcessingService::class.java).putExtra(EXTRA_ID, meetingId).putExtra(EXTRA_SUMMARY_ONLY, summaryOnly),
+        fun start(ctx: Context, meetingId: String, summaryOnly: Boolean = false, redo: Boolean = false) = ContextCompat.startForegroundService(
+            ctx, Intent(ctx, ProcessingService::class.java).putExtra(EXTRA_ID, meetingId)
+                .putExtra(EXTRA_SUMMARY_ONLY, summaryOnly).putExtra(EXTRA_REDO, redo),
         )
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Houdt de telefoon wakker: met het scherm uit kan Android de verwerking anders vertragen of stilleggen. */
+    private var wake: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,16 +65,22 @@ class ProcessingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val id = intent?.getStringExtra(EXTRA_ID) ?: return START_NOT_STICKY
         val summaryOnly = intent.getBooleanExtra(EXTRA_SUMMARY_ONLY, false)
+        val redo = intent.getBooleanExtra(EXTRA_REDO, false)
         ServiceCompat.startForeground(
             this, 2, notification("Bezig…"),
             if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0,
         )
         if (_state.value.meetingId != null) return START_NOT_STICKY   // er loopt al een verwerking
         _state.value = ProcState(id, "Bezig…")
+        // met een bovengrens, zodat een fout in de app de batterij nooit blijft belasten
+        wake = (getSystemService(POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "notulist:verwerken").apply { setReferenceCounted(false); acquire(4 * 3600_000L) }
         scope.launch {
             var result = ""
             try {
                 val key = Settings.geminiKey ?: throw AiException("Geen Gemini-sleutel. Vul hem in bij Instellingen.")
+                LiveTranscriber.finish(id)        // een stuk dat nog onderweg is: afwachten, niet dubbel versturen
+                if (redo) Processor.clear(Store.dir(id))
                 Store.segments(id).forEach { Wav.fix(it) }
                 val m0 = Store.update(id) { it.copy(status = Meeting.STATUS_PROCESSING, error = "") } ?: return@launch
                 val p = Processor(key, Settings.transcribeModel, Settings.summaryModel, strictActions = Settings.actionsStrict) { step ->
@@ -99,14 +111,21 @@ class ProcessingService : Service() {
                 _state.value = ProcState()
                 ServiceCompat.stopForeground(this@ProcessingService, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 try { NotificationManagerCompat.from(this@ProcessingService).notify(3, notification(result, done = true)) } catch (_: SecurityException) { }
+                releaseWake()
                 stopSelf()
             }
         }
         return START_NOT_STICKY
     }
 
+    private fun releaseWake() {
+        wake?.takeIf { it.isHeld }?.release()
+        wake = null
+    }
+
     override fun onDestroy() {
         scope.cancel()
+        releaseWake()
         super.onDestroy()
     }
 }

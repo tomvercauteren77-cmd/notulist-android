@@ -8,6 +8,19 @@ Deze versie doet drie dingen:
 3. **Samenvatten** met Gemini. **Foto's** (bv. dia's van een PowerPoint, een whiteboard of een document) worden mee
    verwerkt: de inhoud komt bij het juiste onderwerp, met een verwijzing "(foto N)".
 
+## Nieuw in 1.2.0: sneller klaar, Word, stopknop
+
+- **Transcriberen tijdens de opname** (schakelaar bij de opname, standaard uit; `LiveTranscriber.kt`): elk afgewerkt stuk van
+  3 minuten gaat meteen naar Gemini. De verwerking achteraf doet alleen wat nog ontbreekt en wacht een lopende aanvraag af,
+  zodat niets dubbel verstuurd wordt. Zijn de deelnemers of de woordenlijst intussen gewijzigd, dan vraagt de app of alles
+  opnieuw moet.
+- **Delen als Word-bestand** (`Docx.kt`, zonder bibliotheek), naast delen als tekst.
+- **Stoppen in de melding** van de opname.
+- **Wakker blijven tijdens de verwerking**: vroeger alleen tijdens de opname.
+- **Analysetekst van Gemini** ("The user wants a literal transcription…", soms met het gesprek nog eens erachter) wordt
+  herkend. Dat stuk wordt één keer opnieuw gevraagd; blijft het zo, dan blijft de tekst staan met een opmerking.
+- Opmerkingen per stuk (`seg_000.let`) blijven bewaard als alleen een ander stuk opnieuw gaat.
+
 ## Nieuw in 1.1.1: als Gemini weigert
 
 - `gemini-3.8-flash` weigert soms een gewone vergadering (SAFETY of OTHER, zonder categorie), door ingebouwde controles die
@@ -38,10 +51,10 @@ Deze versie doet drie dingen:
 - **Gids "Eerste stappen"** (`assets/starten.md`): bij de eerste start en via Instellingen.
 - Verbruik (aantal aanvragen, minuten audio) in het logboek.
 
-Niet overgenomen, want buiten het doel van deze versie: live-tekst, assistent, vergaderreeksen, agenda, Word,
+Niet overgenomen, want buiten het doel van deze versie: live-tekst, assistent, vergaderreeksen, agenda,
 Claude/ChatGPT, computergeluid, automatische updates (een nieuwe APK download je zelf bij de releases op GitHub).
 
-Niet in deze versie: verslag naar sjabloon, Word-document, Claude, live-tekst, computergeluid, stemvoorbeelden,
+Niet in deze versie: verslag naar sjabloon, Claude, live-tekst, computergeluid, stemvoorbeelden,
 acties en vergaderreeksen. Daarvoor dient de Windows-versie. Waarom alleen Gemini: zie
 `docs/keuze-ai.md` in de Windows-repo.
 

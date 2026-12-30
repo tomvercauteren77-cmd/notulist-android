@@ -33,6 +33,9 @@ object Prompts {
         return task
     }
 
+    /** Extra bij de tweede poging, als het eerste antwoord uitleg of analyse van het model zelf bevatte. */
+    const val ONLY_TRANSCRIPT = "Geef alleen de uiteindelijke letterlijke transcriptie, één keer. Geen analyse, uitleg, inleiding of tweede weergave."
+
     /** Uit de Windows-versie (Prompts.ActionRule), voor de instelling "actiepunten alleen bij een concrete afspraak". */
     const val ACTION_RULE =
         "Een actiepunt is alleen een concrete opdracht of toezegging die in de vergadering echt uitgesproken werd: iemand " +

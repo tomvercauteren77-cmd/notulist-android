@@ -21,6 +21,7 @@ class AiException(message: String, val transient: Boolean = false, val blocked: 
             val all = (e.message ?: "").replace("Netwerkfout of time-out", "")
             return when {
                 e is AiException && e.blocked -> "geweigerd"
+                all.startsWith("leeg antwoord") -> "leeg"
                 Regex("HTTP 402\\b|quota|credits|billing", RegexOption.IGNORE_CASE).containsMatchIn(all) -> "quotum"
                 Regex("HTTP 404\\b|no longer available", RegexOption.IGNORE_CASE).containsMatchIn(all) -> "model"
                 Regex("HTTP 50[023]\\b|UNAVAILABLE|overloaded|high demand", RegexOption.IGNORE_CASE).containsMatchIn(all) -> "overbelast"
@@ -33,6 +34,7 @@ class AiException(message: String, val transient: Boolean = false, val blocked: 
         /** Korte uitleg bij [cause], zonder een oorzaak te beweren die niet vaststaat. */
         fun causeText(cause: String) = when (cause) {
             "geweigerd" -> "de veiligheidsfilter van Gemini weigerde"
+            "leeg" -> "Gemini gaf een leeg antwoord"
             "quotum" -> "Gemini weigert: tegoed of quotum op (aanvullen op aistudio.google.com, Billing)"
             "model" -> "het gekozen Gemini-model bestaat niet (meer); kies een ander bij Instellingen"
             "overbelast" -> "Gemini is overbelast (drukte bij Google, HTTP 503)"

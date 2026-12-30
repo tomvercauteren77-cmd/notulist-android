@@ -43,6 +43,7 @@ class RecorderService : Service() {
     companion object {
         const val SEGMENT_SECONDS = 180
         private const val EXTRA_ID = "id"
+        private const val ACTION_STOP = "app.notulist.android.STOP"
         private val _state = MutableStateFlow(RecState())
         val state: StateFlow<RecState> = _state
 
@@ -73,7 +74,25 @@ class RecorderService : Service() {
         .setOngoing(true)
         .setOnlyAlertOnce(true)
         .setContentIntent(openIntent)
+        .addAction(
+            0, "Stoppen",
+            PendingIntent.getService(
+                this, 1, Intent(this, RecorderService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE,
+            ),
+        )
         .build()
+
+    /** Na Stoppen in de melding: bevestigen dat de opname bewaard is. */
+    private fun notifySaved() {
+        val n = NotificationCompat.Builder(this, NotulistApp.CHANNEL_REC)
+            .setSmallIcon(R.drawable.ic_stat_mic)
+            .setContentTitle("Opname gestopt en bewaard")
+            .setContentText("Tik om ze in Notulist te verwerken")
+            .setContentIntent(openIntent)
+            .setAutoCancel(true)
+            .build()
+        try { NotificationManagerCompat.from(this).notify(4, n) } catch (_: SecurityException) { }
+    }
 
     /** Melding bijwerken (bv. met een waarschuwing over de microfoon). */
     private fun notify(text: String) {
@@ -85,6 +104,16 @@ class RecorderService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            if (run) {
+                Log.write("opname gestopt via de melding")
+                run = false
+                thread?.join(3000)
+                notifySaved()
+            }
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val id = intent?.getStringExtra(EXTRA_ID)
         if (id == null || run) return START_NOT_STICKY
         val open = PendingIntent.getActivity(
@@ -104,6 +133,7 @@ class RecorderService : Service() {
         }
         wake = (getSystemService(POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "notulist:opname").apply { acquire(6 * 3600_000L) }
+        NotificationManagerCompat.from(this).cancel(4)
         run = true
         thread = Thread({ loop(id) }, "opname").apply { start() }
         return START_NOT_STICKY
@@ -133,6 +163,7 @@ class RecorderService : Service() {
             Store.update(id) { it.copy(status = Meeting.STATUS_RECORDING) }
             Log.write("opname gestart: $id (stuk ${index + 1})")
             _state.value = RecState(meetingId = id, running = true, seconds = baseSeconds)
+            LiveTranscriber.start(id, index)
             val buf = ByteArray(Wav.BYTES_PER_SEC / 10)   // 100 ms
             var written = 0L                               // bytes in deze sessie
             var silentReads = 0
@@ -187,6 +218,7 @@ class RecorderService : Service() {
                     written += n
                     if (writer.bytes >= SEGMENT_SECONDS.toLong() * Wav.BYTES_PER_SEC) {
                         writer.close(); writer = null; index++
+                        LiveTranscriber.segmentClosed(index - 1)
                     }
                 }
                 _state.value = st.copy(
@@ -200,6 +232,7 @@ class RecorderService : Service() {
             try { writer?.close() } catch (_: Exception) { }
             try { rec?.stop() } catch (_: Exception) { }
             rec?.release()
+            LiveTranscriber.stop(id)
             val total = Store.segments(id).sumOf { ((it.length() - 44) / Wav.BYTES_PER_SEC).toInt() }
             Store.update(id) { it.copy(status = Meeting.STATUS_RECORDED, seconds = total) }
             Log.write("opname gestopt: $id, ${Prompts.fmt(total)} in ${Store.segments(id).size} stukken")

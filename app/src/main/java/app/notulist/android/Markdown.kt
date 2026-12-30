@@ -56,22 +56,9 @@ fun MarkdownView(md: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** **vet** en *cursief* binnen een regel. */
+/** **vet** en *cursief* binnen een regel (opdeling: [runs], ook voor Word). */
 fun inline(s: String): AnnotatedString = buildAnnotatedString {
-    var i = 0
-    while (i < s.length) {
-        when {
-            s.startsWith("**", i) && s.indexOf("**", i + 2) > i -> {
-                val end = s.indexOf("**", i + 2)
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(s.substring(i + 2, end)) }
-                i = end + 2
-            }
-            s[i] == '*' && i + 1 < s.length && s[i + 1] != ' ' && s.indexOf('*', i + 1) > i -> {
-                val end = s.indexOf('*', i + 1)
-                withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(s.substring(i + 1, end)) }
-                i = end + 1
-            }
-            else -> { append(s[i]); i++ }
-        }
-    }
+    for (r in runs(s)) withStyle(
+        SpanStyle(fontWeight = if (r.bold) FontWeight.Bold else null, fontStyle = if (r.italic) FontStyle.Italic else null),
+    ) { append(r.text) }
 }

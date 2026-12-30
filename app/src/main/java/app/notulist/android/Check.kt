@@ -52,9 +52,24 @@ object Check {
     /**
      * Antwoord van Gemini nakijken tegen de gemeten spraak (zoals Util.CheckTranscript in de Windows-versie).
      * kind: ok | stil | leeg (mislukt: leeg bij spraak) | ruis | weggelaten (veel tekst bij geen spraak: verzonnen) |
+     * analyse (Engelse uitleg van het model zelf in plaats van alleen de gesproken tekst) |
      * verdacht (veel tekst voor weinig spraak, of herhaalde zinnen weggelaten). [dropped]: de weggelaten tekst.
      */
     data class Result(val text: String, val kind: String, val why: String? = null, val dropped: String? = null)
+
+    /**
+     * Uitleg van het model zelf ("The user wants a literal transcription…", "Audio segment analysis:"), soms gevolgd door
+     * een tweede weergave van hetzelfde gesprek. Alleen aan het begin van een regel zonder sprekernaam: wat iemand in de
+     * vergadering zegt ("Jan: The user wants…"), telt niet.
+     */
+    private val ANALYSIS = Regex(
+        "^[\\s*#>_-]*(?:the user (?:wants|wanted|asks|asked|requests|requested|is asking)\\b[^\\n]*\\btranscri|" +
+            "(?:audio )?(?:segment|fragment) analysis[\\s*_]*:|" +
+            "(?:final|literal|verbatim) (?:transcript|transcription)[\\s*_]*:[\\s*_]*$)",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE),
+    )
+
+    fun hasAnalysis(text: String) = ANALYSIS.containsMatchIn(text)
 
     fun transcript(text: String, speech: Double): Result {
         var t = text.trim()
@@ -91,6 +106,7 @@ object Check {
             .split(' ', '\n', '\t').count { it.isNotEmpty() }
         val sp = "%.1f".format(speech)
         if (known && speech < 0.5 && words > 20) return Result("[stilte]", "weggelaten", "$words woorden bij $sp s gemeten spraak", t)
+        if (hasAnalysis(t)) return Result(t, "analyse", "uitleg of analyse van het model in de tekst")
         if (known && words > 12 + speech * 6) return Result(t, "verdacht", "$words woorden bij $sp s gemeten spraak")
         if (dropped > 0) return Result(t, "verdacht", "$dropped herhaalde zin(nen) weggelaten")
         return Result(t, "ok")
