@@ -88,6 +88,56 @@ class PortTest {
     }
 
     @Test
+    fun refusalGoesToOtherModels() = runBlocking<Unit> {
+        try { Gemini.parse("m", """{"promptFeedback":{"blockReason":"OTHER"}}"""); fail() } catch (e: AiException) { assertTrue(e.blocked) }
+        try { Gemini.parse("m", """{"candidates":[{"content":{},"finishReason":"SAFETY"}]}"""); fail() } catch (e: AiException) {
+            assertTrue(e.blocked && !e.transient)
+            assertEquals("geweigerd", AiException.cause(e))
+        }
+        assertEquals(5, Gemini.safetyOff().length())
+
+        val dir = Files.createTempDirectory("geweigerd").toFile()
+        wav(dir, "seg_000.wav", pcm(6.0, 0.2))
+        wav(dir, "seg_001.wav", pcm(7.0, 0.2))          // langer: zo herkent de nep-Gemini dit stuk
+        val second = File(dir, "seg_001.wav").length()
+        val m = Meeting(id = "x", title = "Test", created = 0, participants = "Jan")
+        val asked = java.util.Collections.synchronizedList(ArrayList<String>())
+        var refusing = setOf("gemini-3.8-flash")
+        var all = false
+        fun processor() = Processor("k", "gemini-3.8-flash", "gemini-3.8-flash", netWaitSec = 5, retryDelayMs = 10, call = { model, parts, _ ->
+            val audio = parts.optJSONObject(2)?.optJSONObject("inlineData")?.optString("data")?.length ?: 0
+            val isSecond = audio > (second - 1000) * 4 / 3
+            if (isSecond) asked.add(model)
+            if ((isSecond || all) && model in refusing) throw AiException("$model weigerde", blocked = true)
+            Answer("Jan: Goedemorgen, we beginnen met de begroting.", "STOP")
+        })
+
+        // alleen het gekozen model weigert: het volgende neemt over, de transcriptie is volledig
+        val p = processor()
+        val ok = p.transcribe(dir, m)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.6-flash"), asked.toList())
+        assertEquals(2, Regex("Goedemorgen").findAll(ok).count())
+        assertTrue(p.warnings.isEmpty())
+        assertEquals("elke aanvraag telt mee", 3, p.requests)
+
+        // alle modellen weigeren één stuk: aangeduid, de rest gaat door, en een volgende keer wordt het opnieuw geprobeerd
+        File(dir, "seg_001.txt").delete(); asked.clear()
+        refusing = setOf("gemini-3.8-flash") + Gemini.FALLBACK_MODELS
+        val part = processor().transcribe(dir, m)
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite"), asked.toList())
+        assertEquals(1, Regex("Goedemorgen").findAll(part).count())
+        assertTrue(part, part.contains("> ⚠ *Geweigerd: ") && part.contains("van 00:06 tot 00:13"))
+        assertFalse(File(dir, "seg_001.txt").exists())
+
+        // alles geweigerd: een fout met de juiste oorzaak, geen lege transcriptie
+        File(dir, "seg_000.txt").delete(); all = true
+        try { processor().transcribe(dir, m); fail() } catch (e: AiException) {
+            assertTrue(e.message!!, e.message!!.startsWith("2 van 2 stukken") && e.message!!.contains("veiligheidsfilter"))
+        }
+        dir.deleteRecursively()
+    }
+
+    @Test
     fun processorWaitsCachesAndContinues() = runBlocking<Unit> {
         val dir = Files.createTempDirectory("vergadering").toFile()
         wav(dir, "seg_000.wav", pcm(6.0, 0.2))

@@ -8,6 +8,16 @@ Deze versie doet drie dingen:
 3. **Samenvatten** met Gemini. **Foto's** (bv. dia's van een PowerPoint, een whiteboard of een document) worden mee
    verwerkt: de inhoud komt bij het juiste onderwerp, met een verwijzing "(foto N)".
 
+## Na 1.1.0 (nog niet uitgebracht): als Gemini weigert
+
+- `gemini-3.8-flash` weigert soms een gewone vergadering (SAFETY of OTHER, zonder categorie), door ingebouwde controles die
+  niet uit te zetten zijn. Hetzelfde stuk gaat dan vanzelf naar `gemini-3.6-flash` en zo nodig naar
+  `gemini-3.5-flash-lite` (`Gemini.FALLBACK_MODELS`). Ook de samenvatting doet dat.
+- Weigeren ze alle drie een stuk, dan gaat de rest gewoon door. Dat stuk staat met ⚠ in de transcriptie en wordt bij een
+  volgende transcriptie opnieuw geprobeerd. Vroeger hield één geweigerd stuk alles tegen.
+- De melding zegt nu dat de veiligheidsfilter weigerde, niet meer "geen verbinding met Gemini".
+- De instelbare veiligheidsfilters staan uit in elke aanvraag.
+
 ## Nieuw in 1.1.0 (overgenomen uit Windows 2.10-2.16)
 
 - **Standaardmodel `gemini-3.8-flash`** (was `gemini-2.5-pro`, dat Google sinds december 2026 weigert voor nieuwe

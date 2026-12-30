@@ -12,14 +12,15 @@ import java.util.Base64
 
 /**
  * Fout van Gemini. [transient]: later opnieuw proberen kan helpen (netwerk, drukte, time-out); anders ligt het aan de
- * sleutel, het model of de inhoud.
+ * sleutel, het model of de inhoud. [blocked]: Gemini weigerde (veiligheidsfilter); een ander model lukt dan vaak wel.
  */
-class AiException(message: String, val transient: Boolean = false) : Exception(message) {
+class AiException(message: String, val transient: Boolean = false, val blocked: Boolean = false) : Exception(message) {
     companion object {
         /** Oorzaak van een fout (zoals in de Windows-versie): quotum, overbelast, te veel, time-out, model of netwerk. */
         fun cause(e: Throwable): String {
             val all = (e.message ?: "").replace("Netwerkfout of time-out", "")
             return when {
+                e is AiException && e.blocked -> "geweigerd"
                 Regex("HTTP 402\\b|quota|credits|billing", RegexOption.IGNORE_CASE).containsMatchIn(all) -> "quotum"
                 Regex("HTTP 404\\b|no longer available", RegexOption.IGNORE_CASE).containsMatchIn(all) -> "model"
                 Regex("HTTP 50[023]\\b|UNAVAILABLE|overloaded|high demand", RegexOption.IGNORE_CASE).containsMatchIn(all) -> "overbelast"
@@ -31,6 +32,7 @@ class AiException(message: String, val transient: Boolean = false) : Exception(m
 
         /** Korte uitleg bij [cause], zonder een oorzaak te beweren die niet vaststaat. */
         fun causeText(cause: String) = when (cause) {
+            "geweigerd" -> "de veiligheidsfilter van Gemini weigerde"
             "quotum" -> "Gemini weigert: tegoed of quotum op (aanvullen op aistudio.google.com, Billing)"
             "model" -> "het gekozen Gemini-model bestaat niet (meer); kies een ander bij Instellingen"
             "overbelast" -> "Gemini is overbelast (drukte bij Google, HTTP 503)"
@@ -53,6 +55,23 @@ object Gemini {
     fun inline(mime: String, data: ByteArray): JSONObject =
         JSONObject().put("inlineData", JSONObject().put("mimeType", mime).put("data", Base64.getEncoder().encodeToString(data)))
 
+    /** Afsluitredenen waarbij het model weigert; een ander model lukt dan vaak wel. */
+    private val REFUSED = setOf("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "OTHER")
+
+    /**
+     * Modellen die het overnemen als het gekozen model weigert (zoals in de Windows-versie). gemini-3.8-flash heeft strengere
+     * ingebouwde controles, los van safetySettings, die soms aanslaan bij gewone vergaderingen. Google raadt dan deze twee
+     * aan: https://discuss.ai.google.dev/t/197487
+     */
+    val FALLBACK_MODELS = listOf("gemini-3.6-flash", "gemini-3.5-flash-lite")
+
+    /** Alle instelbare filters uit: Notulist schrijft uit wat er gezegd is, ook over gevoelige zaken. */
+    fun safetyOff(): JSONArray = JSONArray().apply {
+        listOf("HARASSMENT", "HATE_SPEECH", "SEXUALLY_EXPLICIT", "DANGEROUS_CONTENT", "CIVIC_INTEGRITY").forEach {
+            put(JSONObject().put("category", "HARM_CATEGORY_$it").put("threshold", "OFF"))
+        }
+    }
+
     /** Alleen de tekst (een afgekapt antwoord wordt in het logboek gemeld). */
     suspend fun generate(
         key: String, model: String, parts: JSONArray, temperature: Double = 0.0,
@@ -66,6 +85,7 @@ object Gemini {
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("role", "user").put("parts", parts)))
             .put("generationConfig", JSONObject().put("temperature", temperature).put("maxOutputTokens", maxTokens))
+            .put("safetySettings", safetyOff())
             .toString().toByteArray(Charsets.UTF_8)
         val url = URL("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
         var last = ""
@@ -103,6 +123,10 @@ object Gemini {
      */
     fun parse(model: String, txt: String): Answer {
         val data = JSONObject(txt)
+        // de vraag (met de audio) zelf geweigerd: geen kandidaat, wel een blockReason
+        data.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotEmpty() }?.let {
+            throw AiException("$model weigerde de vraag (veiligheidsfilter, blockReason $it)", blocked = true)
+        }
         val cand = data.optJSONArray("candidates")?.optJSONObject(0)
             ?: throw AiException("Geen antwoord van $model: ${(data.optJSONObject("promptFeedback")?.toString() ?: txt).take(300)}")
         val sb = StringBuilder()
@@ -119,6 +143,7 @@ object Gemini {
                 if (text.isEmpty()) "$model gaf een leeg antwoord zonder afsluitreden"
                 else "$model gaf een antwoord zonder afsluitreden (${text.length} tekens); mogelijk onvolledig", true,
             )
+            in REFUSED -> throw AiException("$model weigerde (veiligheidsfilter, finishReason $finish); daar ontbreekt tekst", blocked = true)
             else -> throw AiException("$model weigerde of brak af ($finish); daar ontbreekt tekst")
         }
     }

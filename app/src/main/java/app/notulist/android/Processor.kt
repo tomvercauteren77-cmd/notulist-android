@@ -41,8 +41,32 @@ class Processor(
     var audioSeconds = 0.0
         private set
 
-    private suspend fun gen(model: String, parts: JSONArray, timeoutSec: Int): Answer =
+    private suspend fun once(model: String, parts: JSONArray, timeoutSec: Int): Answer =
         call?.invoke(model, parts, timeoutSec) ?: Gemini.generateFull(key, model, parts, timeoutSec = timeoutSec)
+
+    /** Opdracht naar [model]; weigert dat (veiligheidsfilter), dan naar de [Gemini.FALLBACK_MODELS]. [audioSec]: voor het verbruik. */
+    private suspend fun gen(model: String, parts: JSONArray, timeoutSec: Int, audioSec: Double = 0.0): Answer {
+        fun count() { if (audioSec > 0) synchronized(this) { requests++; audioSeconds += audioSec } }
+        val refused = try {
+            count()
+            return once(model, parts, timeoutSec)
+        } catch (e: AiException) {
+            if (!e.blocked) throw e
+            e
+        }
+        for (other in Gemini.FALLBACK_MODELS.filter { it != model }) {
+            Log.write("${refused.message} - zelfde opdracht naar $other")
+            try {
+                count()
+                return once(other, parts, timeoutSec).also { Log.write("$other: gelukt nadat $model weigerde") }
+            } catch (e: AiException) {
+                // weigert ook, bestaat niet (meer) of aanvaardt de opdracht niet: het volgende; netwerk en quotum gaan naar de aanroeper
+                if (e.transient || AiException.cause(e) == "quotum") throw e
+                Log.write("$other: ${e.message}")
+            }
+        }
+        throw refused
+    }
 
     /** Duur van een WAV-stuk (16 kHz, mono, 16 bit) in seconden. */
     private fun seconds(f: File) = ((f.length() - 44).coerceAtLeast(0) / 32000.0)
@@ -97,7 +121,16 @@ class Processor(
                 }
             }.awaitAll()
         }
-        val errors = results.mapNotNull { it.exceptionOrNull() }
+        val all = results.mapNotNull { it.exceptionOrNull() }
+        // een stuk dat alle modellen weigeren, houdt de rest niet tegen: het wordt aangeduid in de transcriptie (en niet
+        // bewaard, zodat een volgende transcriptie het opnieuw probeert). Lukte niets, dan is het wel een fout.
+        val errors = if (results.any { it.isSuccess && it.getOrThrow().trim() != "[stilte]" })
+            all.filterNot { it is AiException && it.blocked } else all
+        if (errors.isEmpty()) results.forEachIndexed { i, r ->
+            if (r.isFailure) synchronized(warnings) {
+                warnings.add("Het stuk vanaf ${Prompts.fmt(starts[i].toInt())} werd door Gemini geweigerd (veiligheidsfilter); daar ontbreekt tekst.")
+            }
+        }
         if (errors.isNotEmpty()) {
             val cause = AiException.causeText(AiException.cause(errors.first()))
             throw AiException(
@@ -112,7 +145,7 @@ class Processor(
             if (warnings.isNotEmpty()) sb.append("\n> ⚠ ").append(warnings.joinToString("\n> ⚠ ")).append('\n')
         }
         results.forEachIndexed { i, r ->
-            val t = r.getOrThrow()
+            val t = r.getOrElse { "> ⚠ *Geweigerd: Gemini schreef het stuk van ${Prompts.fmt(starts[i].toInt())} tot ${Prompts.fmt(starts[i + 1].toInt())} niet uit (veiligheidsfilter). Beluister de opname voor dat stuk.*" }
             if (t.trim() == "[stilte]") return@forEachIndexed
             sb.append("\n**[${Prompts.fmt(starts[i].toInt())}]**\n\n").append(t.trim()).append('\n')
         }
@@ -134,8 +167,7 @@ class Processor(
                 .put(Gemini.text("FRAGMENT:"))
                 .put(Gemini.inline("audio/wav", seg.readBytes()))
             val a = withNetRetry(status) {
-                synchronized(this) { requests++; audioSeconds += seconds(seg) }
-                gen(transcribeModel, parts, 300)
+                gen(transcribeModel, parts, 300, seconds(seg))
             }
             val r = Check.transcript(a.text, speech)
             if (r.why != null) Log.write("${seg.name}: ${r.kind} (${r.why})")
@@ -160,7 +192,7 @@ class Processor(
     suspend fun summarize(dir: File, m: Meeting, transcript: String): String = withContext(Dispatchers.IO) {
         progress("Samenvatten" + if (m.photos.isNotEmpty()) " (met ${m.photos.size} foto's)" else "")
         val photos = m.photos.filter { File(dir, it.file).exists() }
-        val gaps = Regex("(?m)^> ⚠ \\*Afgekapt").findAll(transcript).count()
+        val gaps = Regex("(?m)^> ⚠ \\*(Afgekapt|Geweigerd)").findAll(transcript).count()
         val parts = JSONArray().put(
             Gemini.text(
                 Prompts.summary(
