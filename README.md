@@ -8,7 +8,7 @@ Deze versie doet drie dingen:
 3. **Samenvatten** met Gemini. **Foto's** (bv. dia's van een PowerPoint, een whiteboard of een document) worden mee
    verwerkt: de inhoud komt bij het juiste onderwerp, met een verwijzing "(foto N)".
 
-## Na 1.1.0 (nog niet uitgebracht): als Gemini weigert
+## Nieuw in 1.1.1: als Gemini weigert
 
 - `gemini-3.8-flash` weigert soms een gewone vergadering (SAFETY of OTHER, zonder categorie), door ingebouwde controles die
   niet uit te zetten zijn. Hetzelfde stuk gaat dan vanzelf naar `gemini-3.6-flash` en zo nodig naar
